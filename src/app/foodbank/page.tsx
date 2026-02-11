@@ -58,6 +58,9 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { api, type Donation, type InventoryItem, type ProductDetails } from '@/lib/api';
+import { lookupBarcode } from '@/lib/api/openFoodFactsAPI';
+import { BarcodeScanner } from '@/components/pantrylink/barcode-scanner';
+import Image from 'next/image';
 
 const FOOD_BANK_ID = 'fb-001';
 
@@ -109,6 +112,8 @@ export default function FoodBankDashboard() {
 
   // Barcode scanning state
   const [scanDialogOpen, setScanDialogOpen] = useState(false);
+  const [cameraScannerOpen, setCameraScannerOpen] = useState(false);
+  const [cameraLookingUp, setCameraLookingUp] = useState(false);
   const [barcode, setBarcode] = useState('');
   const [scanning, setScanning] = useState(false);
   const [scannedProduct, setScannedProduct] = useState<ProductDetails | null>(null);
@@ -188,18 +193,18 @@ export default function FoodBankDashboard() {
 
     setScanning(true);
     try {
-      const result = await api.barcode.lookup(barcode.trim());
-      if (result.success && result.data) {
-        setScannedProduct(result.data);
+      const result = await lookupBarcode(barcode.trim());
+      if (result.found && result.product) {
+        setScannedProduct(result.product);
         setScanStep('details');
         toast({
           title: 'Product Found!',
-          description: `${result.data.brand} - ${result.data.name}`,
+          description: `${result.product.brand || 'Unknown'} - ${result.product.name}`,
         });
       } else {
         toast({
           title: 'Product Not Found',
-          description: 'Please enter details manually or try another barcode.',
+          description: result.error || 'Please enter details manually or try another barcode.',
           variant: 'destructive',
         });
       }
@@ -211,6 +216,40 @@ export default function FoodBankDashboard() {
       });
     } finally {
       setScanning(false);
+    }
+  };
+
+  const handleCameraBarcodeScan = async (scannedBarcode: string) => {
+    setCameraLookingUp(true);
+    try {
+      const result = await lookupBarcode(scannedBarcode);
+      setCameraLookingUp(false);
+      setCameraScannerOpen(false);
+
+      if (result.found && result.product) {
+        setBarcode(scannedBarcode);
+        setScannedProduct(result.product);
+        setScanStep('details');
+        toast({
+          title: 'Product Found!',
+          description: `${result.product.brand || 'Unknown'} - ${result.product.name}`,
+        });
+      } else {
+        setBarcode(scannedBarcode);
+        toast({
+          title: 'Product Not Found',
+          description: result.error || 'Barcode not found. You can try entering a different barcode.',
+          variant: 'destructive',
+        });
+      }
+    } catch {
+      setCameraLookingUp(false);
+      setCameraScannerOpen(false);
+      toast({
+        title: 'Scan Error',
+        description: 'Failed to lookup barcode. Please try again.',
+        variant: 'destructive',
+      });
     }
   };
 
@@ -278,12 +317,12 @@ export default function FoodBankDashboard() {
 
   const capacityPercentage = stats ? (stats.totalInventory / 50000) * 100 : 0;
 
-  // Demo barcodes for testing
+  // Real barcodes from Open Food Facts for testing
   const demoBarcodes = [
-    { code: '012345678901', name: 'Organic Milk' },
-    { code: '023456789012', name: 'Whole Wheat Bread' },
-    { code: '034567890123', name: 'Sweet Corn' },
-    { code: '045678901234', name: 'Chicken Soup' },
+    { code: '3017620422003', name: 'Nutella' },
+    { code: '5000159484695', name: 'Heinz Beans' },
+    { code: '7622210449283', name: 'Oreo' },
+    { code: '8410076472526', name: 'Coca-Cola' },
   ];
 
   return (
@@ -666,6 +705,14 @@ export default function FoodBankDashboard() {
           </TabsContent>
         </Tabs>
 
+        {/* Camera Barcode Scanner */}
+        <BarcodeScanner
+          open={cameraScannerOpen}
+          onClose={() => setCameraScannerOpen(false)}
+          onScan={handleCameraBarcodeScan}
+          isLoading={cameraLookingUp}
+        />
+
         {/* Barcode Scan Dialog */}
         <Dialog open={scanDialogOpen} onOpenChange={(open) => !open && resetScanDialog()}>
           <DialogContent className="sm:max-w-[500px]">
@@ -704,15 +751,14 @@ export default function FoodBankDashboard() {
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-dashed p-6 text-center">
-                  <Camera className="mx-auto mb-2 h-10 w-10 text-muted-foreground/50" />
-                  <p className="text-sm text-muted-foreground">
-                    Camera scanning coming soon!
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    For now, enter the barcode manually
-                  </p>
-                </div>
+                <Button
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => setCameraScannerOpen(true)}
+                >
+                  <Camera className="mr-2 h-4 w-4" />
+                  Scan with Camera
+                </Button>
 
                 <div className="space-y-2">
                   <p className="text-xs font-medium text-muted-foreground">Demo barcodes to try:</p>
@@ -739,9 +785,21 @@ export default function FoodBankDashboard() {
               <div className="space-y-6">
                 {/* Product Info */}
                 <div className="flex items-start gap-4 rounded-lg bg-muted p-4">
-                  <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-white text-3xl">
-                    {categoryIcons[scannedProduct.category]}
-                  </div>
+                  {scannedProduct.imageUrl ? (
+                    <div className="relative h-16 w-16 flex-shrink-0 rounded-lg overflow-hidden bg-white">
+                      <Image
+                        src={scannedProduct.imageUrl}
+                        alt={scannedProduct.name}
+                        fill
+                        className="object-contain"
+                        unoptimized
+                      />
+                    </div>
+                  ) : (
+                    <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-white text-3xl">
+                      {categoryIcons[scannedProduct.category]}
+                    </div>
+                  )}
                   <div>
                     <p className="text-sm text-muted-foreground">{scannedProduct.brand}</p>
                     <h3 className="font-semibold">{scannedProduct.name}</h3>
